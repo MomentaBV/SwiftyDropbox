@@ -22,6 +22,11 @@ let package = Package(
             name: "SwiftyDropbox",
             dependencies: ["Alamofire"],
             path: "Source"
+        ),
+        .testTarget(
+            name: "SwiftyDropboxTests",
+            dependencies: ["SwiftyDropbox", "Alamofire"],
+            path: "Tests/SwiftyDropboxTests"
         )
     ]
 )

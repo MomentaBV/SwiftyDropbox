@@ -443,8 +443,9 @@ public enum CallError<EType>: CustomStringConvertible {
     }
 }
 
+/// The text of `data`; bytes that are not UTF-8 (an error page in another encoding) become U+FFFD.
 func utf8Decode(_ data: Data) -> String {
-    return NSString(data: data, encoding: String.Encoding.utf8.rawValue)! as String
+    return String(decoding: data, as: UTF8.self)
 }
 
 func asciiEscape(_ s: String) -> String {
@@ -518,37 +519,27 @@ open class Request<RSerial: JSONSerializer, ESerial: JSONSerializer> {
                 }
                 return .badInputError(message, requestId)
             case 401:
-                let json = SerializeUtil.parseJSON(data!)
-                switch json {
-                case .dictionary(let d):
-                    return .authError(Auth.AuthErrorSerializer().deserialize(d["error"]!), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
-                default:
-                    fatalError("Failed to parse error type")
+                guard let (d, error) = errorDictionary(data) else {
+                    return .httpError(code, data.map(utf8Decode), requestId)
                 }
+                return .authError(Auth.AuthErrorSerializer().deserialize(error), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
             case 403:
-                let json = SerializeUtil.parseJSON(data!)
-                switch json {
-                case .dictionary(let d):
-                    return .accessError(Auth.AccessErrorSerializer().deserialize(d["error"]!), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"),requestId)
-                default:
-                    fatalError("Failed to parse error type")
+                guard let (d, error) = errorDictionary(data) else {
+                    return .httpError(code, data.map(utf8Decode), requestId)
                 }
+                return .accessError(Auth.AccessErrorSerializer().deserialize(error), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"),requestId)
             case 409:
-                let json = SerializeUtil.parseJSON(data!)
-                switch json {
-                case .dictionary(let d):
-                    return .routeError(Box(self.errorSerializer.deserialize(d["error"]!)), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
-                default:
-                    fatalError("Failed to parse error type")
+                guard let (d, error) = errorDictionary(data) else {
+                    return .httpError(code, data.map(utf8Decode), requestId)
                 }
+                return .routeError(Box(self.errorSerializer.deserialize(error)), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
             case 429:
-                let json = SerializeUtil.parseJSON(data!)
-                switch json {
-                case .dictionary(let d):
-                    return .rateLimitError(Auth.RateLimitErrorSerializer().deserialize(d["error"]!), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
-                default:
-                    fatalError("Failed to parse error type")
+                guard let (d, error) = errorDictionary(data) else {
+                    // A rate limiter or proxy can answer without the JSON body; the Retry-After header still says when to try again.
+                    let rateLimit = Auth.RateLimitError(reason: .tooManyRequests, retryAfter: retryAfterSeconds(response) ?? 1)
+                    return .rateLimitError(rateLimit, nil, nil, requestId)
                 }
+                return .rateLimitError(Auth.RateLimitErrorSerializer().deserialize(error), getStringFromJson(json: d, key: "user_message"), getStringFromJson(json: d, key: "error_summary"), requestId)
             case 200:
                 return .clientError(error)
             default:
@@ -565,6 +556,20 @@ open class Request<RSerial: JSONSerializer, ESerial: JSONSerializer> {
         }
     }
     
+    /// The JSON object of an error answer and its "error" member, or nil when the body is missing, is not JSON,
+    /// or is not the object the API documents (a proxy's or rate limiter's own page, for example).
+    func errorDictionary(_ data: Data?) -> (dictionary: [String: JSON], error: JSON)? {
+        guard let data = data, let json = SerializeUtil.parseJSONIfValid(data), case .dictionary(let d) = json, let error = d["error"] else {
+            return nil
+        }
+        return (d, error)
+    }
+
+    /// The whole seconds of a Retry-After header, or nil (for example for the HTTP-date form, which Dropbox does not send).
+    func retryAfterSeconds(_ response: HTTPURLResponse?) -> UInt64? {
+        return caseInsensitiveLookup("Retry-After", dictionary: response?.allHeaderFields ?? [:]).flatMap { UInt64($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
     func getStringFromJson(json: [String : JSON], key: String) -> String {
         if let jsonStr = json[key] {
             switch jsonStr {

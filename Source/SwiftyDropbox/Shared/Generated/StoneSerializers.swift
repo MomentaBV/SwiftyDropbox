@@ -76,6 +76,12 @@ open class SerializeUtil {
         }
     }
 
+    /// `parseJSON`, or nil when `data` is not JSON.
+    open class func parseJSONIfValid(_ data: Data) -> JSON? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data, options: JSONSerialization.ReadingOptions.allowFragments) else { return nil }
+        return objectToJSON(obj as AnyObject)
+    }
+
     open class func parseJSON(_ data: Data) -> JSON {
         let obj: AnyObject = try! JSONSerialization.jsonObject(with: data, options: JSONSerialization.ReadingOptions.allowFragments) as AnyObject
         return objectToJSON(obj)
